@@ -16,7 +16,8 @@ Guidelines for AI coding agents working on the **Bus Reminder** project — a li
   - Static directory: `feed.zip` (GTFS), synced weekly into Postgres (`stops`, `routes`, `route_stops`).
   - Live data: GTFS-Realtime `/vehicle` protobuf and/or ORGP stop forecast JSON endpoint.
   - Note: ORGP requires handling the Russian trusted root CA certificate in the Linux container.
-- **Android client:** Thin Kotlin + Jetpack Compose UI. Display API results, submit pattern edits and receive FCM pushes. Keep only transient screen state in memory. Do not persist app data, cache API responses on disk or queue offline writes.
+- **Android client:** Thin Kotlin + Jetpack Compose UI. Display API results, submit pattern edits and receive FCM pushes. Keep transient screen state in memory. The authentication credential is the only persistent client application state. Do not cache API responses on disk or queue offline writes.
+- **Authentication:** Automatically create an anonymous account on the first app launch. Keep the server-issued bearer credential securely on the device and reuse it on subsequent launches. PostgreSQL stores only its hash. No login form, password, phone number or personal identifier is required. All pattern operations use the authenticated user ID. Register and refresh the FCM destination separately.
 - **iOS / alternative client:** Telegram bot wired to the same backend API and notification dispatcher.
 
 Later project will get other APIs for other cities.

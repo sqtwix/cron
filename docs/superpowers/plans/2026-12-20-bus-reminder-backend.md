@@ -32,7 +32,7 @@ Use `src/backend/` from AGENTS.md. The existing Android project is `src/cron_and
 | Planned path under `src/backend/` | Responsibility |
 |---|---|
 | `cmd/server/main.go`, `config.go` | Validate settings, open the pool, migrate, wire shared clients and start loops. On termination stop scheduling, cancel requests, drain HTTP and close the pool. |
-| `internal/api/server.go`, `directory.go`, `patterns.go` | ServeMux routes, bearer authentication, bounded JSON decoding, validation, status codes and errors. |
+| `internal/api/server.go`, `auth.go`, `directory.go`, `patterns.go` | ServeMux routes, anonymous account creation, bearer authentication, bounded JSON decoding, validation, status codes and errors. |
 | `internal/orgp/client.go`, `feed.go`, `forecast.go`, `cache.go` | Own TLS, HTTP limits, CSV streaming, forecast normalization and per-stop request sharing. |
 | `internal/store/migrations/`, `migrate.go`, `directory.go`, `patterns.go` | Embedded SQL, bulk import and all parameterized queries, including eligibility and atomic notification claims. |
 | `internal/poller/sync.go`, `poll.go` | Schedule refreshes, group eligible patterns by stop, match arrivals and dispatch claimed reminders. |
@@ -50,7 +50,7 @@ Apply ordered, embedded SQL files at startup before starting workers. Record eac
 | `routes` | `route_id text PK`, `short_name text`, `long_name text`, normalized `search_short text`, `search_long text`, `route_type integer`. Require at least one display name. |
 | `route_stops` | Composite PK `(stop_id, route_id)`, both text FKs to their parents, `active boolean`. One row per distinct pair across trips. |
 | `feed_state` | One row keyed by source name with `last_success_at timestamptz`. Absence means no successful import. |
-| `002_patterns.sql` · `users` | `id bigint identity PK`, unique `token_hash bytea` for the pilot, nullable unique `fcm_token text` and `telegram_chat_id bigint`. Require at least one destination. |
+| `002_patterns.sql` · `users` | `id bigint identity PK`, unique `token_hash bytea` containing a 32-byte SHA-256 digest, nullable unique `fcm_token text` and `telegram_chat_id bigint`. Migration `003_anonymous_accounts.sql` allows an account without a destination. |
 | `patterns` | `id bigint identity PK`, `user_id bigint FK users`, `stop_id text FK stops`, trimmed `name text` (1–80 characters), `active boolean` default false, `days_of_week smallint` mask 1–127, `notify_before_min smallint` 1–60 default 5. Unique `(id, stop_id)` for the composite reference below. |
 | `pattern_routes` | PK `(pattern_id, route_id)`. FKs `(pattern_id, stop_id)` → `patterns(id, stop_id)` and `(stop_id, route_id)` → `route_stops`. Both references use the same stop so every route belongs to the chosen stop. |
 | `pattern_intervals` | `id bigint identity PK`, `pattern_id bigint FK patterns`, `window_start time`, `window_end time`, nullable `last_notified_at timestamptz`. Require start < end and minute precision. Unique `(pattern_id, window_start, window_end)`. |
@@ -106,7 +106,12 @@ A second response at 15:11:40 UTC listed 18:12:20 as the first arrival, consiste
 
 ## 5. REST contracts
 
-**Pilot assumption** — Provision a user, destination and random high-entropy bearer token out of band. Store only its SHA-256 digest for lookup. Require `Authorization: Bearer <token>` over HTTPS for all endpoints. Resolve ownership from the credential, never a request-supplied user ID. Keep registration, FCM token rotation and Telegram linking as decisions for public onboarding.
+**Anonymous authentication** — On first launch, request a new account with a randomly generated 256-bit bearer credential. Store only its SHA-256 digest in PostgreSQL. Require `Authorization: Bearer <token>` over HTTPS for all endpoints except anonymous registration. Resolve ownership from the credential. The Android client retains the credential securely between launches as the sole exception to its transient application state. Account recovery after loss of the credential is outside the anonymous MVP. Operator provisioning remains available for Telegram and manual testing.
+
+### Authentication and notification destinations
+
+- **POST `/auth/anonymous` → 201** creates an account without a login form or notification destination. Use an empty body or `{}`. The response contains `user_id` and `token`. Return the credential once and send `Cache-Control: no-store`. Limit public signup to 60 requests per minute per backend instance and return 429 with `Retry-After` when exceeded.
+- **PUT `/me/fcm-token` → 204** registers or replaces the authenticated account's Android notification destination. Accept `{"fcm_token":"current-device-token"}` or `{"fcm_token":null}` to remove it. Return 409 if the destination belongs to another account. An account with no configured notification destination can manage patterns, but its intervals are ineligible for dispatch.
 
 IDs, coordinates, route labels and times below are illustrative. Use RFC 3339 UTC instants and local `HH:mm` interval strings.
 
@@ -233,11 +238,13 @@ Run Go checks from `src/backend/` and Compose checks from the repository root. S
 
 1. **ORGP access** — Which URLs, polling limits, credentials and attribution does ORGP authorize for this service? A public GET establishes technical access only.
 2. **Forecast semantics** — Confirm zone-less times are always Moscow local, `routeId` matches GTFS `route_id` across transport types, and stop/route pairs distinguish the required direction. Check empty and error responses on real service data. Keep unmatched IDs out of reminders.
-3. **Identity** — Is manual bearer-token and destination provisioning sufficient for the pilot? Public onboarding needs a choice for account identity, FCM token refresh and Telegram chat verification.
+3. **Identity** — Automatic anonymous accounts and FCM token refresh are implemented. Account recovery and Telegram chat verification remain future decisions.
 4. **Product behavior** — Confirm the five-minute default, shared weekday list, same-day intervals, one reminder for the earliest qualifying route per interval, and delivery to both linked channels. Claiming before send favors avoiding duplicates over retrying a possibly lost reminder.
 
 ## Implementation evidence
 
 On 2026-12-20, the opt-in Go integration test downloaded the real GTFS archive over certificate-verified HTTPS and imported it into PostgreSQL 16. It produced 8,796 stops, 548 routes and 27,704 active stop-route pairs. All ten forecast arrivals returned for stop 1357 matched the imported route IDs.
 
-The server, migrations, ORGP client, polling worker, notification adapters and all nine planned endpoints are implemented. The Go suite with a disposable PostgreSQL 16 database, Linux race tests for the forecast client and poller, `go vet ./...`, native build, Docker image build and Compose smoke test passed. The Compose test created and listed a pattern with bearer authentication across a backend restart. Notification provider requests were verified against test HTTP servers. Actual push delivery requires user-provided FCM or Telegram credentials and a destination.
+The server, migrations, ORGP client, polling worker, notification adapters and all nine original endpoints are implemented. The Go suite with a disposable PostgreSQL 16 database, Linux race tests for the forecast client and poller, `go vet ./...`, native build, Docker image build and Compose smoke test passed. The Compose test created and listed a pattern with bearer authentication across a backend restart. Notification provider requests were verified against test HTTP servers. Actual push delivery requires user-provided FCM or Telegram credentials and a destination.
+
+Anonymous registration and authenticated FCM destination management extend the API to eleven endpoints. PostgreSQL integration tests verify unique credentials, hashed storage, account isolation, token registration and removal, and reuse of the credential after reinitializing the HTTP server.

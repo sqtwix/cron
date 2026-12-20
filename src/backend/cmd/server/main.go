@@ -2,9 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -128,14 +125,7 @@ func provision(ctx context.Context, s *store.Store) error {
 	if fcm == nil && chat == nil {
 		return fmt.Errorf("set PROVISION_FCM_TOKEN or PROVISION_TELEGRAM_CHAT_ID")
 	}
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		return err
-	}
-	token := base64.RawURLEncoding.EncodeToString(raw)
-	hash := sha256.Sum256([]byte(token))
-	var id int64
-	err := s.Pool.QueryRow(ctx, "INSERT INTO users(token_hash,fcm_token,telegram_chat_id) VALUES($1,$2,$3) RETURNING id", hash[:], fcm, chat).Scan(&id)
+	id, token, err := s.CreateUser(ctx, fcm, chat)
 	if err != nil {
 		return fmt.Errorf("user provisioning failed (check destination uniqueness and database availability)")
 	}

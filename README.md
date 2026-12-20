@@ -17,28 +17,47 @@ The API listens on `127.0.0.1:8080` by default. Set `HOST_PORT` in `.env` if the
 
 The bundled Минцифры root and 2024 intermediate are used exclusively by the ORGP client. The intermediate is verified against the configured root at startup because ORGP can omit it from the server chain. The client requires normal certificate and hostname verification. See [the implementation plan](docs/superpowers/plans/2026-12-20-bus-reminder-backend.md) for source details and ORGP access conditions. Confirm access and permitted polling limits before ongoing operation.
 
-## Provision a pilot user
+## Anonymous authentication
 
-The MVP uses operator-provisioned bearer tokens. Set `PROVISION_TELEGRAM_CHAT_ID` or `PROVISION_FCM_TOKEN` in your shell environment, then run:
+On first launch the Android client calls `POST /auth/anonymous` without authorization or a request body. The response contains a new user ID and a random bearer credential. Store the credential securely on the device and reuse it for future requests. All patterns stay on the backend. Removing the credential creates a new identity on the next registration.
+
+```sh
+curl -X POST "http://127.0.0.1:8080/auth/anonymous"
+```
+
+The server returns HTTP 201 and JSON containing `user_id` and `token`. Store the token immediately. Account creation is limited to 60 requests per minute across the backend instance. Subsequent authenticated requests use the `Authorization: Bearer <token>` header.
+
+Register the FCM token after creating the account, and repeat this request whenever FCM issues a replacement. Use a JSON null value to remove the destination.
+
+```sh
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"fcm_token":"YOUR_FCM_TOKEN"}' "http://127.0.0.1:8080/me/fcm-token"
+```
+
+Successful destination updates return HTTP 204. A destination already registered to another account returns HTTP 409.
+
+## Provision a Telegram or test user
+
+For Telegram or manual testing, set `PROVISION_TELEGRAM_CHAT_ID` or `PROVISION_FCM_TOKEN` in your shell environment, then run:
 
 ```sh
 docker compose run --rm -e PROVISION_TELEGRAM_CHAT_ID -e PROVISION_FCM_TOKEN backend provision
 ```
 
-Save the generated bearer token securely. Only the hash is kept in PostgreSQL. Public onboarding and destination updates are future API decisions.
+Save the generated bearer token securely. PostgreSQL keeps its hash. Telegram account linking is a future API decision.
 
 Configure the corresponding sender before expecting reminders. If no sender is configured, the API remains available and the poller leaves notification state unchanged. FCM uses data messages containing a title, body and absolute expiry for the future Android receiver.
 
 ## API example
 
-Set `TOKEN` in the shell to the provisioned token. Use the returned route and stop IDs when creating patterns.
+Set `TOKEN` in the shell to the account's bearer token. Use the returned route and stop IDs when creating patterns.
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8080/routes?q=223"
 curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8080/patterns"
 ```
 
-The [plan](docs/superpowers/plans/2026-12-20-bus-reminder-backend.md) documents all nine endpoints and the pattern payloads. For access from a mobile device, deploy behind HTTPS.
+The [plan](docs/superpowers/plans/2026-12-20-bus-reminder-backend.md) documents the endpoints and pattern payloads. For access from a mobile device, deploy behind HTTPS.
 
 ## Development checks
 

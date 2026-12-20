@@ -17,11 +17,12 @@ import (
 type Server struct {
 	store    *store.Store
 	forecast orgp.Fetch
+	signups  signupLimiter
 }
 type userKey struct{}
 
 func New(s *store.Store, fetch orgp.Fetch) http.Handler {
-	a := &Server{s, fetch}
+	a := &Server{store: s, forecast: fetch}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /routes", a.routes)
 	mux.HandleFunc("GET /stops", a.stops)
@@ -32,8 +33,10 @@ func New(s *store.Store, fetch orgp.Fetch) http.Handler {
 	mux.HandleFunc("PUT /patterns/{id}", a.save)
 	mux.HandleFunc("PATCH /patterns/{id}", a.toggle)
 	mux.HandleFunc("DELETE /patterns/{id}", a.delete)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
+	mux.HandleFunc("PUT /me/fcm-token", a.updateFCMToken)
+	root := http.NewServeMux()
+	root.HandleFunc("POST /auth/anonymous", a.anonymous)
+	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok || token == "" || len(token) > 512 || strings.ContainsAny(token, " \t\r\n") {
 			problem(w, 401, "unauthorized", "", "Invalid credentials.")
@@ -49,6 +52,10 @@ func New(s *store.Store, fetch orgp.Fetch) http.Handler {
 			return
 		}
 		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey{}, user)))
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		root.ServeHTTP(w, r)
 	})
 }
 func user(r *http.Request) int64 { return r.Context().Value(userKey{}).(int64) }
