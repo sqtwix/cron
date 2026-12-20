@@ -97,7 +97,7 @@ A second response at 15:11:40 UTC listed 18:12:20 as the first arrival, consiste
 
 ## 4. Polling, deduplication and delivery
 
-1. Every 30 seconds start a cycle only if the previous one finished. In one query join active patterns, users, intervals, memberships and current stop/route pairs. Match the Moscow weekday bit and `start ≤ local time < end`. Require `last_notified_at` to be null or earlier than today's interval start as an instant. With no matches, make zero ORGP calls.
+1. Every 60 seconds start a cycle only if the previous one finished. In one query join active patterns, users, intervals, memberships and current stop/route pairs. Match the Moscow weekday bit and `start ≤ local time < end`. Require `last_notified_at` to be null or earlier than today's interval start as an instant. With no matches, make zero ORGP calls.
 2. Group by `stop_id`. Fetch once per distinct stop with up to four concurrent lookups. A bounded per-stop map (512 entries, 15-second TTL) shares successful results and in-flight work with `GET /stops/{id}/live`. Never hold the map lock during HTTP. One failed stop must not block others. A retry belongs to the same shared fetch.
 3. Index the earliest future arrival per route for that stop. For each pattern independently, take the earliest across its selected, available routes. Break ties by route ID. Trigger only when **0 < arrival − now ≤ notify_before_min × 60 seconds**. Include the pattern name, winning route label, stop and local arrival time.
 4. In a short transaction lock the parent pattern as edits do. Recheck the current switch, stop, winning route membership, date, window, lead and forecast freshness. Conditionally update the matching interval's `last_notified_at` only if still unclaimed for this window. Dispatch only after the winning update commits. A disabled, edited-out or deleted match cannot claim. Never hold a lock during network I/O.
@@ -207,7 +207,7 @@ Use 400 for malformed JSON or query syntax, 401 for invalid credentials, 404 for
 | `DATABASE_URL`, `HTTP_ADDR=:8080` | Required pgx connection string using Compose host `db`, and the HTTP listener. |
 | `HOST_PORT=8080` | Host-side Compose port. Override when the default port is reserved. |
 | `ORGP_CA_FILE=/etc/bus-reminder/orgp-root.pem` | Reviewed CA file for the fixed ORGP host. |
-| `POLL_INTERVAL=30s`, `LIVE_CACHE_TTL=15s`, `PUSH_TTL=150s` | Positive durations. Cache TTL shorter than a cycle, push TTL capped at 180 seconds. |
+| `POLL_INTERVAL=60s`, `LIVE_CACHE_TTL=15s`, `PUSH_TTL=150s` | Positive durations. Cache TTL shorter than a cycle, push TTL capped at 180 seconds. |
 | `FCM_PROJECT_ID`, `GOOGLE_APPLICATION_CREDENTIALS` | FCM project and path to a read-only mounted service account file. |
 | `TELEGRAM_BOT_TOKEN` | Secret for Telegram delivery. Configure credentials for every provisioned channel. |
 

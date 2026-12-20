@@ -27,7 +27,7 @@ func loadConfig() (config, error) {
 		key, fallback string
 		dest          *time.Duration
 	}{
-		{"POLL_INTERVAL", "30s", &c.PollInterval},
+		{"POLL_INTERVAL", "60s", &c.PollInterval},
 		{"LIVE_CACHE_TTL", "15s", &c.CacheTTL},
 		{"PUSH_TTL", "150s", &c.PushTTL},
 	} {
