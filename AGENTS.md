@@ -5,7 +5,7 @@ Guidelines for AI coding agents working on the **Bus Reminder** project — a li
 ## 1. Core Principles
 
 - **KISS (Keep It Simple, Stupid):** Prefer the simplest solution that works. Do not introduce microservices, message brokers (Kafka/RabbitMQ), Redis, or heavy abstractions unless explicitly requested.
-- **DRY (Don't Repeat Yourself):** Share common logic (e.g., ETA comparison, alert-window checks, ORGP HTTP client). Avoid duplicating transit API calls — always deduplicate polling by `stop_id`.
+- **DRY (Don't Repeat Yourself):** Share ETA comparisons, interval checks and the ORGP HTTP client. Deduplicate upstream polling by `stop_id` across all users and patterns. Keep each pattern's notification state independent.
 - **Lightweight first:** Keep dependencies, Docker image size, memory footprint, and APK size minimal. Favor standard library features over third-party packages whenever practical.
 - **Clean code:** Write small, focused functions with clear names, explicit error handling, and flat control flow. No dead code, speculative helpers, or unnecessary boilerplate.
 
@@ -16,20 +16,30 @@ Guidelines for AI coding agents working on the **Bus Reminder** project — a li
   - Static directory: `feed.zip` (GTFS), synced weekly into Postgres (`stops`, `routes`, `route_stops`).
   - Live data: GTFS-Realtime `/vehicle` protobuf and/or ORGP stop forecast JSON endpoint.
   - Note: ORGP requires handling the Russian trusted root CA certificate in the Linux container.
-- **Android client:** Kotlin + Jetpack Compose (thin client only — UI for configuring alerts and receiving FCM push notifications).
+- **Android client:** Thin Kotlin + Jetpack Compose UI. Display API results, submit pattern edits and receive FCM pushes. Keep only transient screen state in memory. Do not persist app data, cache API responses on disk or queue offline writes.
 - **iOS / alternative client:** Telegram bot wired to the same backend API and notification dispatcher.
 
 Later project will get other APIs for other cities.
 
-## 3. Repository Layout (Expected)
+## 3. Pattern and directory rules
+
+- The **pattern** is the main user-facing object. Each pattern has **one display name, one active switch and exactly one stop**. The home screen shows a list of patterns with their names, selected route labels and switches. Keep inactive patterns visible and editable.
+- Each pattern belongs to one user. Support one or more routes, time intervals and weekdays. Apply the selected weekdays to all intervals in that pattern. Independent patterns may share any or all settings. Identify them by ID and never merge them by name, route, stop or schedule.
+- Treat selected routes as alternatives. Send at most one reminder per pattern, interval and local date. Toggling the pattern must preserve its settings and notification history.
+- Support choosing routes before a stop or starting with a stop. Every selected route must serve the chosen stop. Use GTFS IDs as keys and human-readable labels for display. Validate current route/stop membership on the server.
+- Persist all application data on the backend in PostgreSQL. Keep weekly GTFS imports, forecast caching, polling, schedule evaluation and notification delivery on the server. A failed import must leave the previous directory available.
+- Search, filter, sort and paginate routes and stops on the backend. Empty search lets users browse the entire eligible list page by page. Fetch only the pages needed on screen. Keep weekday selection in calendar order, Monday through Sunday. Use Moscow local time for schedules.
+
+## 4. Repository Layout (Expected)
 
 ```text
-/backend
+/src/backend
   /cmd/server       # Entrypoint, wiring, graceful shutdown
   /internal/api     # HTTP handlers (thin: validate, call service, write JSON)
   /internal/orgp    # ORGP HTTP client, TLS/CA config, GTFS zip & realtime parsers
   /internal/poller  # Scheduled worker: active-window query, stop_id dedup, trigger logic
   /internal/notify  # Notification dispatcher (FCM, Telegram)
   /internal/store   # PostgreSQL queries (pgx), migrations
-/android            # Thin Kotlin + Jetpack Compose client
+/src/cron_android_client  # Existing Kotlin + Jetpack Compose client
 docker-compose.yml  # Backend + postgres:16-alpine
+```
