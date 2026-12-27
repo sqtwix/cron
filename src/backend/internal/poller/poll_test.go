@@ -57,3 +57,50 @@ func TestPollGroupsStopsAndSelectsEarliest(t *testing.T) {
 		t.Fatal("idle cycle fetched forecasts")
 	}
 }
+
+func TestPollRejectsInvalidETA(t *testing.T) {
+	now := time.Date(2026, 12, 21, 5, 30, 0, 0, time.UTC)
+	tests := []struct {
+		name        string
+		arrival     time.Duration
+		forecastAge time.Duration
+		want        int32
+	}{
+		{name: "exact lead threshold", arrival: 5 * time.Minute, want: 1},
+		{name: "beyond lead threshold", arrival: 5*time.Minute + time.Second},
+		{name: "arriving now", arrival: 0},
+		{name: "already arrived", arrival: -time.Second},
+		{name: "expired forecast", arrival: 4 * time.Minute, forecastAge: 15 * time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &fakeStore{rows: []store.Eligible{
+				{PatternID: 1, IntervalID: 1, StopID: "s1", RouteID: "r1", Lead: 5},
+			}}
+			var sends atomic.Int32
+			p := &Poller{
+				Store: s,
+				Fetch: func(context.Context, string) (orgp.Forecast, error) {
+					return orgp.Forecast{
+						FetchedAt: now.Add(-tt.forecastAge),
+						Arrivals:  []orgp.Arrival{{RouteID: "r1", ArrivalAt: now.Add(tt.arrival)}},
+					}, nil
+				},
+				Send:     func(context.Context, notify.Message) { sends.Add(1) },
+				Clock:    func() time.Time { return now },
+				CacheTTL: 15 * time.Second,
+				PushTTL:  150 * time.Second,
+				Location: time.UTC,
+			}
+			if err := p.Cycle(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := s.claims.Load(); got != tt.want {
+				t.Errorf("claims = %d, want %d", got, tt.want)
+			}
+			if got := sends.Load(); got != tt.want {
+				t.Errorf("sends = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}

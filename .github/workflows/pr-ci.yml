@@ -1,0 +1,186 @@
+name: PR CI
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  backend-checks:
+    name: backend-checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TEST_DATABASE_URL: postgres://postgres:ci-only@127.0.0.1:5432/cron_ci?sslmode=disable
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: cron_ci
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cron_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - name: Validate promotion branch
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          if [[ "$HEAD_REF" != develop || "$HEAD_REPOSITORY" != "$REPOSITORY" ]]; then
+            echo "::error::Pull requests into main must originate from develop in this repository."
+            exit 1
+          fi
+
+      - name: Checkout proposed merge
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: src/backend/go.mod
+          cache: true
+          cache-dependency-path: src/backend/go.sum
+
+      - name: Check formatting and vet
+        working-directory: src/backend
+        run: |
+          unformatted="$(gofmt -l cmd internal)"
+          if [[ -n "$unformatted" ]]; then
+            printf 'Run gofmt on these files:\n%s\n' "$unformatted"
+            exit 1
+          fi
+          go vet ./...
+
+      - name: Run unit, race and PostgreSQL integration tests
+        working-directory: src/backend
+        run: |
+          test -n "$TEST_DATABASE_URL"
+          unset TEST_LIVE_ORGP
+          go test -race -count=1 -v -coverpkg=./... \
+            -coverprofile="$RUNNER_TEMP/cron-coverage.out" ./... \
+            | tee "$RUNNER_TEMP/cron-go-tests.log"
+
+          for test_name in TestIntegration TestAnonymousAuth TestFailedImportPreservesDirectory; do
+            if ! grep -Fq -- "--- PASS: $test_name (" "$RUNNER_TEMP/cron-go-tests.log"; then
+              echo "::error::Required PostgreSQL integration test did not pass: $test_name"
+              exit 1
+            fi
+          done
+          go tool cover -func="$RUNNER_TEMP/cron-coverage.out"
+
+      - name: Build backend binary
+        working-directory: src/backend
+        run: go build -o "$RUNNER_TEMP/bus-reminder" ./cmd/server
+
+      - name: Validate Docker Compose
+        env:
+          POSTGRES_DB: cron_ci
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-only
+          DATABASE_URL: postgres://postgres:ci-only@db:5432/cron_ci?sslmode=disable
+        run: docker compose config --quiet
+
+      - name: Build backend image
+        run: docker build -t cron-backend:pr ./src/backend
+
+  android-apk:
+    name: android-apk
+    needs: backend-checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      APK_BACKEND_URL: ${{ vars.APK_BACKEND_URL || 'http://10.0.2.2:8080' }}
+      APK_PATH: src/cron_android_client/app/build/outputs/apk/debug/app-debug.apk
+
+    steps:
+      - name: Checkout proposed merge
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+          cache-dependency-path: |
+            src/cron_android_client/**/*.gradle.kts
+            src/cron_android_client/gradle/libs.versions.toml
+            src/cron_android_client/gradle/wrapper/gradle-wrapper.properties
+            src/cron_android_client/gradle/gradle-daemon-jvm.properties
+            src/cron_android_client/gradle.properties
+
+      - name: Ensure Android SDK is installed
+        run: |
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$sdk_root"
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            sdkmanager="$(command -v sdkmanager)"
+          fi
+          # yes exits on SIGPIPE after the SDK manager finishes reading.
+          set +o pipefail
+          yes | "$sdkmanager" --sdk_root="$sdk_root" --licenses > /dev/null
+          set -o pipefail
+          "$sdkmanager" --sdk_root="$sdk_root" --install "platforms;android-37.0" "build-tools;36.0.0"
+          java -version
+          "$sdkmanager" --version
+
+      - name: Run Android unit tests and lint
+        working-directory: src/cron_android_client
+        run: |
+          bash ./gradlew --no-daemon --console=plain \
+            "-PbackendUrl=$APK_BACKEND_URL" :app:testDebugUnitTest :app:lintDebug
+
+      - name: Build debug APK
+        working-directory: src/cron_android_client
+        run: |
+          bash ./gradlew --no-daemon --console=plain \
+            "-PbackendUrl=$APK_BACKEND_URL" :app:assembleDebug
+
+      - name: Upload debug APK
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cron-debug-pr-${{ github.event.pull_request.number }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ env.APK_PATH }}
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Report APK details
+        env:
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          size="$(stat -c '%s' "$APK_PATH")"
+          checksum="$(sha256sum "$APK_PATH" | cut -d ' ' -f 1)"
+          {
+            printf '## Android debug APK\n\n'
+            printf '[Download APK artifact](%s) (available for 3 days)\n\n' "$ARTIFACT_URL"
+            printf -- '- Tested merge commit: `%s`\n' "$GITHUB_SHA"
+            printf -- '- Backend URL: `%s`\n' "$APK_BACKEND_URL"
+            printf -- '- APK size: %s bytes\n' "$size"
+            printf -- '- SHA-256: `%s`\n' "$checksum"
+          } >> "$GITHUB_STEP_SUMMARY"

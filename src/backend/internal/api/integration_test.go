@@ -222,6 +222,8 @@ func TestIntegration(t *testing.T) {
 		t.Fatal("duplicate pattern ID")
 	}
 	path := fmt.Sprintf("/patterns/%d", ids[0])
+	request("bob", "PUT", path, body, 404)
+	request("bob", "PATCH", path, `{"active":false}`, 404)
 	request("bob", "DELETE", path, "", 404)
 	request("alice", "PATCH", path, `{"active":false}`, 200)
 	request("alice", "PATCH", path, `{"active":true}`, 200)
@@ -244,13 +246,15 @@ func TestIntegration(t *testing.T) {
 	if err != nil || len(rows) != 4 {
 		t.Fatalf("eligible %v %v", rows, err)
 	}
+	claimed := rows[0]
+	claimedPath := fmt.Sprintf("/patterns/%d", claimed.PatternID)
 	var wins atomic.Int32
 	var wg sync.WaitGroup
 	for i := 0; i < 2; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, ok, err := s.ClaimNotification(ctx, rows[0], now, now.Add(5*time.Minute), now, func() time.Time { return now }, 15*time.Second)
+			_, ok, err := s.ClaimNotification(ctx, claimed, now, now.Add(5*time.Minute), now, func() time.Time { return now }, 15*time.Second)
 			if err != nil {
 				t.Error(err)
 			}
@@ -267,7 +271,18 @@ func TestIntegration(t *testing.T) {
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("after claim %v %v", rows, err)
 	}
-	request("alice", "PUT", path, body, 200)
+	request("alice", "PATCH", claimedPath, `{"active":false}`, 200)
+	request("alice", "PATCH", claimedPath, `{"active":true}`, 200)
+	rows, err = s.Eligible(ctx, now)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("claim reset by toggle %v %v", rows, err)
+	}
+	for _, row := range rows {
+		if row.PatternID == claimed.PatternID {
+			t.Fatal("claimed pattern became eligible again after toggling")
+		}
+	}
+	request("alice", "PUT", claimedPath, body, 200)
 	rows, err = s.Eligible(ctx, now)
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("claim reset by edit %v %v", rows, err)

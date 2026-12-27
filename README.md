@@ -72,3 +72,29 @@ go build ./cmd/server
 Set `TEST_DATABASE_URL` to a disposable PostgreSQL 16 database to include the integration test. It creates and drops an isolated test schema. Forecast and notification unit tests run without external provider access.
 
 An opt-in live test downloads the real GTFS archive and checks route ID mapping for stop 1357. Set `TEST_LIVE_ORGP=1` together with `TEST_DATABASE_URL` and run `go test -v ./internal/api -run TestLiveORGP -timeout 7m`.
+
+## Android client
+
+Open `src/cron_android_client` in Android Studio. The default debug backend address is `http://10.0.2.2:8080` for the Android emulator. Start the backend before launching the app. Override the backend address for local development with the Gradle property `-PbackendUrl=http://10.0.2.2:51353` if Compose uses host port 51353. For a real deployment, supply an HTTPS backend address.
+
+On Android 17, grant the local network permission when prompted in an HTTP debug build. The release app uses HTTPS and omits this development permission.
+
+```sh
+./gradlew :app:assembleDebug :app:testDebugUnitTest
+```
+
+The home screen loads patterns from the API. Tap a pattern to edit or delete it, or use **Add pattern** to create one. Choose routes first or select a stop first. The app searches and paginates compatible directory entries on the server.
+
+To enable push notifications, configure the Android application ID `com.example.cron_android_client` in the same Firebase project as the backend service account and put the Firebase `google-services.json` file in `src/cron_android_client/app/`. The app builds without this file for local UI development. A configured Firebase app registers its FCM destination after anonymous authentication and displays unexpired reminder messages.
+
+## Pull request CI
+
+The `PR CI` workflow runs on a promotion pull request from `develop` to `main`.
+
+1. `backend-checks` runs Go formatting, vet, unit/race and PostgreSQL integration tests. It also checks the backend binary, Compose configuration and Docker image.
+2. `android-apk` runs Android unit tests and lint after the backend checks pass, then builds the debug APK.
+3. Download the APK from the successful workflow run's **Artifacts** section. It expires after three days. The job summary includes the tested commit, backend URL and APK checksum.
+
+The APK defaults to the emulator URL `http://10.0.2.2:8080`. Set the nonsecret repository Actions variable `APK_BACKEND_URL` to a reachable backend URL for other environments. Standard debug APKs from fresh hosted runners can have different signing keys, so installing a new build over a previous one may require uninstalling the previous app and losing its anonymous credential.
+
+Only the APK is uploaded. Test results stay in the workflow logs, and dependency caches use GitHub's separate cache allowance. Live transport and notification delivery are opt-in manual checks.
