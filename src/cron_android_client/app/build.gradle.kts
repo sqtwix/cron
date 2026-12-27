@@ -1,7 +1,18 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    id("com.google.gms.google-services") apply false
 }
+
+// Firebase is optional for local UI development. Production builds supply the project file.
+if (file("google-services.json").isFile) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
+val configuredBackendUrl = providers.gradleProperty("backendUrl").orNull
+    ?.trim()?.trimEnd('/')
+fun buildConfigString(value: String): String =
+    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 android {
     namespace = "com.example.cron_android_client"
@@ -20,7 +31,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            buildConfigField("String", "BACKEND_URL",
+                buildConfigString(configuredBackendUrl ?: "http://10.0.2.2:8080"))
+        }
         release {
+            buildConfigField("String", "BACKEND_URL",
+                buildConfigString(configuredBackendUrl ?: ""))
             optimization {
                 enable = false
             }
@@ -32,6 +49,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -44,6 +62,13 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.google.firebase:firebase-messaging:26.0.3")
+    constraints {
+        implementation(libs.androidx.fragment) {
+            because("Play services resolves Fragment 1.1.0, which is incompatible with the Activity Result API")
+        }
+    }
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

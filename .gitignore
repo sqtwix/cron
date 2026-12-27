@@ -33,3 +33,8 @@ google-services.json
 
 # Android Profiling
 *.hprof
+/.env
+/secrets/
+/src/backend/*.exe
+/src/backend/*.test
+/src/backend/server
