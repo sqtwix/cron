@@ -13,7 +13,7 @@ docker compose up --build -d
 docker compose logs -f backend
 ```
 
-The API listens on `127.0.0.1:8080` by default. Set `HOST_PORT` in `.env` if the port is reserved or in use. Initial directory import can take several minutes. Directory requests return 503 until the first successful import. The backend serves the previous catalog if a subsequent import fails.
+The API is published on all IPv4 interfaces on port 8080 by default. Set `HOST_PORT` in `.env` if the port is reserved or in use. For direct VPS debug testing, restrict access to the published port to your testing IP using the VPS provider's firewall. For deployment behind an HTTPS reverse proxy, set `HOST_BIND=127.0.0.1` in `.env`. Initial directory import can take several minutes. Directory requests return 503 until the first successful import. The backend serves the previous catalog if a subsequent import fails.
 
 The bundled Минцифры root and 2024 intermediate are used exclusively by the ORGP client. The intermediate is verified against the configured root at startup because ORGP can omit it from the server chain. The client requires normal certificate and hostname verification. See [the implementation plan](docs/superpowers/plans/2026-12-20-bus-reminder-backend.md) for source details and ORGP access conditions. Confirm access and permitted polling limits before ongoing operation.
 
